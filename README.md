@@ -47,6 +47,8 @@ Idempotent; each step is announced via notification:
 
 The binary is rebuilt only when missing — delete `~/.local/bin/tinyasr-cli` and re-run `--setup` to force a rebuild after editing `tinyasr-cli.c`.
 
+Removal: `dictate --uninstall` removes `~/.local/bin/dictate`, `~/.local/bin/tinyasr-cli`, the TinyASR source checkout (`~/.local/src/tinyasr`), and the models directory (`~/.local/share/tinyasr/`). An active recording is stopped first.
+
 ## Usage
 
 Bind a hotkey (Hyprland, `~/.config/hypr/hyprland/keybinds.lua`):

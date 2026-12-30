@@ -10,6 +10,7 @@
 #   dictate             start/stop recording (toggle)
 #   dictate --file F    recognize a ready file (wav/f32le) — for testing
 #   dictate --setup     install tinyasr-cli and the models if missing
+#   dictate --uninstall remove the installed script, CLI, TinyASR source, and models
 #
 # Configuration via environment variables:
 #   DICTATE_LANG=ru        recognition language (en/ru/uk for the en-ru-uk pack)
@@ -148,6 +149,33 @@ setup() {
   fi
 }
 
+# remove everything --setup installed (idempotent: silent when nothing exists)
+uninstall() {
+  # stop an active recording first
+  if [[ -f $state ]]; then
+    local pid
+    pid=$(parec_pid)
+    if [[ -n $pid && $pid != pending ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    touch "$stop_flag" # a worker still starting will see the flag and not record
+    rm -f "$state"
+  fi
+  local mdir p removed=()
+  mdir=$(dirname "$model")
+  for p in "$HOME/.local/bin/dictate" "$cli" "$HOME/.local/src/tinyasr" "$mdir"; do
+    [[ -e $p ]] || continue
+    rm -rf -- "$p"
+    removed+=("$p")
+  done
+  if ((${#removed[@]})); then
+    printf 'removed: %s\n' "${removed[*]}"
+    notify "dictate: uninstalled" "${removed[*]}"
+  else
+    echo "nothing to remove"
+  fi
+}
+
 if [[ ${1:-} == --worker ]]; then
   # internal command: detached recording worker (launched by this script itself)
   pcm=${2:?usage: dictate --worker PCM_FILE}
@@ -217,6 +245,11 @@ fi
 
 if [[ ${1:-} == --setup ]]; then
   setup
+  exit 0
+fi
+
+if [[ ${1:-} == --uninstall ]]; then
+  uninstall
   exit 0
 fi
 
