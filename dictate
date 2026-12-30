@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# dictate — system dictation: microphone → TinyASR → type text into the focused window.
+#
+# Toggle mode: the first hotkey press starts recording, the second stops it.
+# It also stops on silence: after DICTATE_SILENCE seconds of continuous silence
+# (default 60). After stopping, the recording notification is closed and the
+# text is typed into the focused window.
+#
+# Run: bind in Hyprland (SUPER+D, SUPER+Tab) or manually from a terminal.
+#   dictate             start/stop recording (toggle)
+#   dictate --file F    recognize a ready file (wav/f32le) — for testing
+#   dictate --setup     install tinyasr-cli and the models if missing
+#
+# Configuration via environment variables:
+#   DICTATE_LANG=ru        recognition language (en/ru/uk for the en-ru-uk pack)
+#   DICTATE_SILENCE=60     stop after this many seconds of continuous silence
+#   DICTATE_MAX=300        absolute recording limit in seconds (safety net)
+#   DICTATE_THRESH=-45     silence threshold in dB (below threshold = silence;
+#                          lower it if quiet speech gets cut off)
+#   DICTATE_SRC            audio source (default: the system default source)
+#   DICTATE_MODEL/DICTATE_VAD/DICTATE_CLI/DICTATE_THREADS
+set -euo pipefail
+
+lang=${DICTATE_LANG:-ru}
+sil_s=${DICTATE_SILENCE:-60}
+max_s=${DICTATE_MAX:-300}
+thresh=${DICTATE_THRESH:--45}
+src=${DICTATE_SRC:-$(pactl get-default-source)}
+model=${DICTATE_MODEL:-$HOME/.local/share/tinyasr/en-ru-uk.tzf}
+vad=${DICTATE_VAD:-$HOME/.local/share/tinyasr/silero_vad.onnx}
+cli=${DICTATE_CLI:-$HOME/.local/bin/tinyasr-cli}
+threads=${DICTATE_THREADS:-8}
+
+rt=${XDG_RUNTIME_DIR:-/tmp}
+state=$rt/dictate.state # line 1: recording file; line 2: parec pid ("pending" until the worker starts)
+stop_flag=$rt/dictate.stop
+
+notify() { command -v notify-send >/dev/null 2>&1 && notify-send -a dictate "$@" || true; }
+
+close_notify() { # $1 = notification ID (if empty, look it up in history)
+  local id=${1:-}
+  if command -v dunstctl >/dev/null 2>&1 && pidof dunst >/dev/null 2>&1; then
+    if [[ -n $id ]]; then
+      dunstctl close "$id" 2>/dev/null || true
+    else
+      # dunst history — D-Bus aa{sv}, sorted newest-first; .[0] = most recent
+      id=$(dunstctl history 2>/dev/null |
+        jq -r '.data[0] | map(select(.appname.data == "dictate")) |
+               if length > 0 then .[0].id.data else empty end' 2>/dev/null || true)
+      if [[ -n $id ]]; then dunstctl close "$id" 2>/dev/null || true
+      else dunstctl close 2>/dev/null || true; fi
+    fi
+  fi
+}
+
+parec_pid() { sed -n '2p' "$state" 2>/dev/null || true; }
+
+# recognize an f32le file and type the text into the focused window
+finish() { # $1 = f32le file
+  local text
+  text=$("$cli" "$model" "$vad" "$1" "$lang" "$threads" 2>/dev/null || true)
+  text=${text#"${text%%[![:space:]]*}"}
+  text=${text%"${text##*[![:space:]]}"}
+  if [[ -z $text ]]; then
+    notify "dictate: empty" "speech not recognized"
+    return 0
+  fi
+  if wtype "$text"; then
+    notify "dictate ✓" "${text:0:140}"
+  else
+    notify "dictate: wtype failed" "WAYLAND_DISPLAY required (Hyprland/wlroots)"
+    return 1
+  fi
+}
+
+# install tinyasr-cli and the recognition models (idempotent: skips what exists)
+setup() {
+  local repo=$HOME/.local/src/tinyasr
+  local self drv="" cand
+  self=$(command -v -- "$0") # resolve a bare-name (PATH) invocation too
+  # driver source: next to the script, else in the current folder (never copied)
+  for cand in "$(dirname "$(readlink -f "$self")")" "$PWD"; do
+    if [[ -f $cand/tinyasr-cli.c ]]; then drv=$cand/tinyasr-cli.c; break; fi
+  done
+  local mdir murl=https://raw.githubusercontent.com/dkaraush/tinyasr/main/models
+  local miss=() c m t
+  for c in git cargo cc curl gunzip ffmpeg; do
+    command -v "$c" >/dev/null 2>&1 || miss+=("$c")
+  done
+  if ((${#miss[@]})); then
+    notify "dictate: setup" "missing tools: ${miss[*]}"
+    exit 1
+  fi
+  mdir=$(dirname "$model")
+
+  [[ -n $drv ]] || { notify "dictate: setup" "tinyasr-cli.c not found next to the script or in $PWD"; exit 1; }
+
+  # tinyasr-cli: the repo is ~2 GB (models live in the git tree) — clone source only
+  if [[ ! -x $cli ]]; then
+    echo "building tinyasr-cli…"
+    notify "dictate: setup" "building tinyasr-cli…"
+    if [[ ! -d $repo ]]; then
+      git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr "$repo" || {
+        notify "dictate: setup" "git clone failed"; exit 1; }
+      git -C "$repo" sparse-checkout set include src || {
+        notify "dictate: setup" "sparse-checkout failed"; exit 1; }
+    fi
+    (cd "$repo" && cargo build --release --features c-api) || {
+      notify "dictate: setup" "cargo build failed"; exit 1; }
+    cc -O2 -I "$repo/include" "$drv" "$repo/target/release/libtinyasr.a" -lm -pthread -o "$cli" || {
+      notify "dictate: setup" "compile failed"; exit 1; }
+    echo "built $cli"
+  fi
+
+  # self-install: the deployed copy lives in ~/.local/bin (the hotkey target)
+  local target=$HOME/.local/bin/dictate self_abs
+  self_abs=$(readlink -f "$self")
+  if [[ $self_abs == "$target" ]]; then
+    echo "dictate already installed at $target"
+  else
+    mkdir -p "$(dirname "$target")"
+    cp -- "$self_abs" "$target" && chmod 755 "$target"
+    echo "installed $target"
+  fi
+
+  # models (~38 MB + ~2 MB), from the repo's raw files
+  mkdir -p "$mdir"
+  for m in en-ru-uk.tzf silero_vad.onnx; do
+    [[ -s $mdir/$m ]] && continue
+    echo "downloading $m…"
+    notify "dictate: setup" "downloading $m…"
+    curl -fsSL "$murl/$m.gz" -o "$mdir/$m.gz" || { notify "dictate: setup" "download failed: $m"; exit 1; }
+    gunzip -f "$mdir/$m.gz" || { notify "dictate: setup" "gunzip failed: $m"; exit 1; }
+  done
+
+  # smoke test: 0.5 s of silence must transcribe empty with exit code 0
+  t=$(mktemp /tmp/dictate-setup.XXXXXX.f32)
+  ffmpeg -y -v error -f lavfi -i anullsrc=r=16000:cl=mono -t 0.5 -f f32le "$t" || {
+    rm -f "$t"; notify "dictate: setup" "ffmpeg failed"; exit 1; }
+  if "$cli" "$model" "$vad" "$t" "$lang" "$threads" >/dev/null 2>&1; then
+    rm -f "$t"
+    echo "ready: $cli"
+    notify "dictate: setup" "ready: CLI and models installed"
+  else
+    rm -f "$t"
+    notify "dictate: setup" "smoke test failed"
+    exit 1
+  fi
+}
+
+if [[ ${1:-} == --worker ]]; then
+  # internal command: detached recording worker (launched by this script itself)
+  pcm=${2:?usage: dictate --worker PCM_FILE}
+  nid=${3:-} # start-notification ID (captured via -p at launch)
+  slice=$(mktemp /tmp/dictate-slice.XXXXXX)
+  f32=$(mktemp /tmp/dictate-pcm.XXXXXX.f32)
+  trap 'rm -f "$pcm" "$f32" "$slice" "$state" "$stop_flag" 2>/dev/null || true' EXIT
+
+  parec -d "$src" --raw --format=s16le --rate=16000 --channels=1 >"$pcm" 2>/dev/null &
+  rec=$!
+  printf '%s\n%s\n' "$pcm" "$rec" >"$state"
+
+  # did a stop arrive before recording started?
+  if [[ -e $stop_flag ]]; then
+    kill "$rec" 2>/dev/null || true
+    wait "$rec" 2>/dev/null || true
+    close_notify "$nid"
+    exit 0
+  fi
+
+  silent=0
+  start=$SECONDS
+  while :; do
+    sleep 1
+    if [[ -e $stop_flag ]] || ! kill -0 "$rec" 2>/dev/null; then break; fi
+    ((SECONDS - start >= max_s)) && break
+    sz=$(stat -c %s "$pcm")
+    ((sz >= 32000)) || continue # less than 1s of audio — not measuring yet
+    tail -c 32000 "$pcm" >"$slice" # last ~1s
+    vol=$(ffmpeg -hide_banner -f s16le -ar 16000 -i "$slice" -af volumedetect -f null - 2>&1 |
+      sed -n 's/.*mean_volume: \([-0-9.]*\) dB/\1/p')
+    vol=${vol:--99}
+    if awk -v v="$vol" -v t="$thresh" 'BEGIN{exit !(v < t)}'; then
+      silent=$((silent + 1))
+      ((silent >= sil_s)) && break
+    else
+      silent=0
+    fi
+  done
+
+  kill "$rec" 2>/dev/null || true
+  wait "$rec" 2>/dev/null || true
+
+  close_notify "$nid" # close the "Listening…" notification after recording stops
+
+  sz=$(stat -c %s "$pcm")
+  if ((sz < 16000)); then # less than 0.5s — silence
+    notify "dictate: silence" "no speech recorded"
+    exit 0
+  fi
+  ffmpeg -y -loglevel error -f s16le -ar 16000 -ac 1 -i "$pcm" -f f32le "$f32"
+  finish "$f32"
+  exit 0
+fi
+
+if [[ ${1:-} == --file ]]; then
+  in=${2:?usage: dictate --file FILE}
+  f32=$(mktemp /tmp/dictate-pcm.XXXXXX.f32)
+  trap 'rm -f "$f32"' EXIT
+  case $in in
+    *.f32 | *.raw) cp "$in" "$f32" ;;
+    *) ffmpeg -y -loglevel error -i "$in" -ar 16000 -ac 1 -f f32le "$f32" ;;
+  esac
+  finish "$f32"
+  exit 0
+fi
+
+if [[ ${1:-} == --setup ]]; then
+  setup
+  exit 0
+fi
+
+# toggle: start or stop
+[[ -x $cli && -r $model && -r $vad ]] || { notify "dictate: missing model or CLI" "$model / $cli"; exit 1; }
+
+if [[ -f $state ]]; then
+  pid=$(parec_pid)
+  if [[ $pid == pending ]]; then
+    touch "$stop_flag" # worker is still starting — it will see the flag and not begin recording
+    exit 0
+  fi
+  if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true # worker will see parec die and finish on its own
+    exit 0
+  fi
+  rm -f "$state" # stale state — the worker died
+  close_notify # close the orphaned "Listening…" notification from the dead worker
+fi
+
+rm -f "$stop_flag"
+pcm=$(mktemp /tmp/dictate-raw.XXXXXX.raw)
+printf 'pending\n' >"$state"
+# -t 0: never expire until closed; -p prints the notification ID — keep it for the worker (exact close)
+nid=$(notify-send -a dictate -t 0 -p "🎙 Listening…" "press again to stop; also stops after ${sil_s}s of silence" 2>/dev/null || true)
+setsid nohup "$(readlink -f "$0")" --worker "$pcm" "$nid" >/dev/null 2>&1 &
