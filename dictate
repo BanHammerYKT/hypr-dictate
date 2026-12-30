@@ -76,7 +76,6 @@ finish() { # $1 = f32le file
 
 # install tinyasr-cli and the recognition models (idempotent: skips what exists)
 setup() {
-  local repo=$HOME/.local/src/tinyasr
   local self drv="" cand
   self=$(command -v -- "$0") # resolve a bare-name (PATH) invocation too
   # driver source: next to the script, else in the current folder (never copied)
@@ -96,20 +95,23 @@ setup() {
 
   [[ -n $drv ]] || { notify "dictate: setup" "tinyasr-cli.c not found next to the script or in $PWD"; exit 1; }
 
-  # tinyasr-cli: the repo is ~2 GB (models live in the git tree) — clone source only
+  # tinyasr-cli: build in a temp dir — the TinyASR repo is ~2 GB (models live in
+  # the git tree), so clone source only; the checkout is removed after the build
   if [[ ! -x $cli ]]; then
     echo "building tinyasr-cli…"
     notify "dictate: setup" "building tinyasr-cli…"
-    if [[ ! -d $repo ]]; then
-      git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr "$repo" || {
+    (
+      tdir=$(mktemp -d /tmp/tinyasr-build.XXXXXX)
+      trap 'rm -rf "$tdir"' EXIT
+      git clone --depth 1 --filter=blob:none --sparse https://github.com/dkaraush/tinyasr "$tdir/repo" || {
         notify "dictate: setup" "git clone failed"; exit 1; }
-      git -C "$repo" sparse-checkout set include src || {
+      git -C "$tdir/repo" sparse-checkout set include src || {
         notify "dictate: setup" "sparse-checkout failed"; exit 1; }
-    fi
-    (cd "$repo" && cargo build --release --features c-api) || {
-      notify "dictate: setup" "cargo build failed"; exit 1; }
-    cc -O2 -I "$repo/include" "$drv" "$repo/target/release/libtinyasr.a" -lm -pthread -o "$cli" || {
-      notify "dictate: setup" "compile failed"; exit 1; }
+      (cd "$tdir/repo" && cargo build --release --features c-api) || {
+        notify "dictate: setup" "cargo build failed"; exit 1; }
+      cc -O2 -I "$tdir/repo/include" "$drv" "$tdir/repo/target/release/libtinyasr.a" -lm -pthread -o "$cli" || {
+        notify "dictate: setup" "compile failed"; exit 1; }
+    ) || exit 1
     echo "built $cli"
   fi
 

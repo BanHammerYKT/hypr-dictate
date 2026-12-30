@@ -40,14 +40,14 @@ Or from a checkout; the driver source must sit next to the script or in the curr
 
 Idempotent; each step is announced via notification:
 
-1. Builds `tinyasr-cli` from `tinyasr-cli.c` → `~/.local/bin/tinyasr-cli`. The TinyASR repo is cloned sparsely to `~/.local/src/tinyasr` (the repo is ~2 GB because models live in the git tree; only `include/` and `src/` are checked out).
+1. Builds `tinyasr-cli` from `tinyasr-cli.c` → `~/.local/bin/tinyasr-cli`. The TinyASR repo (~2 GB — models live in the git tree) is cloned sparsely to a temporary directory (only `include/` and `src/`), built, and removed afterwards — nothing is left behind.
 2. Copies the script itself → `~/.local/bin/dictate` (the hotkey target).
 3. Downloads the models (~40 MB) → `~/.local/share/tinyasr/`: `en-ru-uk.tzf`, `silero_vad.onnx`.
 4. Runs a smoke test on 0.5 s of silence.
 
-The binary is rebuilt only when missing — delete `~/.local/bin/tinyasr-cli` and re-run `--setup` to force a rebuild after editing `tinyasr-cli.c`.
+The binary is rebuilt only when missing — delete `~/.local/bin/tinyasr-cli` and re-run `--setup` to force a rebuild after editing `tinyasr-cli.c` (the TinyASR source is re-cloned to a temp dir each time).
 
-Removal: `dictate --uninstall` removes `~/.local/bin/dictate`, `~/.local/bin/tinyasr-cli`, the TinyASR source checkout (`~/.local/src/tinyasr`), and the models directory (`~/.local/share/tinyasr/`). An active recording is stopped first.
+Removal: `dictate --uninstall` removes `~/.local/bin/dictate`, `~/.local/bin/tinyasr-cli`, the models directory (`~/.local/share/tinyasr/`), and any leftover `~/.local/src/tinyasr` checkout. An active recording is stopped first.
 
 ## Usage
 
