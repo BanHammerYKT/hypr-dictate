@@ -47,7 +47,7 @@ Idempotent; each step is announced via notification:
 
 The binary is rebuilt only when missing — delete `~/.local/bin/tinyasr-cli` and re-run `--setup` to force a rebuild after editing `tinyasr-cli.c` (the TinyASR source is re-cloned to a temp dir each time).
 
-Removal: `dictate --uninstall` removes `~/.local/bin/dictate`, `~/.local/bin/tinyasr-cli`, the models directory (`~/.local/share/tinyasr/`), and any leftover `~/.local/src/tinyasr` checkout. An active recording is stopped first.
+Removal: `dictate --uninstall` removes `~/.local/bin/dictate`, `~/.local/bin/tinyasr-cli`, and the models directory (`~/.local/share/tinyasr/`). An active recording is stopped first.
 
 ## Usage
 
@@ -55,7 +55,6 @@ Bind a hotkey (Hyprland, `~/.config/hypr/hyprland/keybinds.lua`):
 
 ```lua
 hl.bind("SUPER + TAB", { cmd = "~/.local/bin/dictate" })
-hl.bind("SUPER + D",   { cmd = "~/.local/bin/dictate" })
 ```
 
 - Press once → speak → press again (or stay silent for 60 s) → the text is typed into the focused window.
