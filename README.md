@@ -14,6 +14,7 @@ System-wide voice dictation for Wayland/Hyprland: a hotkey records the microphon
 | --- | --- |
 | `dictate` | the script: toggle, recording worker, `--setup` installer |
 | `tinyasr-cli.c` | minimal C driver for TinyASR; compiled in place by `--setup` (never copied) |
+| `install.sh` | one-shot installer: temp clone → `--setup` → checkout removed |
 
 ## Requirements
 
@@ -25,7 +26,13 @@ System-wide voice dictation for Wayland/Hyprland: a hotkey records the microphon
 
 ## Install
 
-Run from this folder; the driver source must sit next to the script or in the current directory:
+One-liner — clones the repo to a temporary directory, installs, and removes the checkout (nothing is left behind):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BanHammerYKT/hypr-dictate/main/install.sh | bash
+```
+
+Or from a checkout; the driver source must sit next to the script or in the current directory:
 
 ```sh
 ./dictate --setup
